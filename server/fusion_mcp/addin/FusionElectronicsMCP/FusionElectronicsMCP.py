@@ -275,6 +275,11 @@ def _grouped(editor_kind, fn):
     prod = _active_product(editor_kind) if editor_kind in ("board", "schematic", "library") else None
     if prod is None:
         return fn()
+    if not hasattr(prod, "beginDesignChange"):
+        # Fusion 2707.1.23 dropped begin/end/cancelDesignChange from the
+        # Electronics products. Run ungrouped; callers learn this from
+        # _grouping_available() and must not rely on one UNDO per call.
+        return fn()
     prod.beginDesignChange("fusion-electronics-mcp")
     try:
         out = fn()
@@ -284,6 +289,16 @@ def _grouped(editor_kind, fn):
         raise
     prod.endDesignChange()
     return out
+
+
+def _grouping_available(editor_kind):
+    if editor_kind not in ("board", "schematic", "library"):
+        return False
+    try:
+        prod = _active_product(editor_kind)
+    except Exception:
+        return False
+    return prod is not None and hasattr(prod, "beginDesignChange")
 
 
 def _is_history(cmds):
@@ -311,11 +326,13 @@ def op_run(args):
         raise BridgeError("bad_args", "UNDO/REDO must be sent on their own")
     line = "Electron.run " + " ".join(c + ";" for c in cmds)
     t0 = time.perf_counter()
+    grouped = _groupable(cmds) and _grouping_available(_product_kind())
     if _groupable(cmds):
         raw = _grouped(_product_kind(), lambda: _app.executeTextCommand(line))
     else:
         raw = _app.executeTextCommand(line)
-    return {"raw": raw, "ms": round((time.perf_counter() - t0) * 1000, 1), "editor": _product_kind()}
+    return {"raw": raw, "ms": round((time.perf_counter() - t0) * 1000, 1), "editor": _product_kind(),
+            "grouped": grouped}
 
 
 def op_run_script(args):
@@ -331,12 +348,14 @@ def op_run_script(args):
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
     t0 = time.perf_counter()
+    grouped = _grouping_available(_product_kind())
     try:
         raw = _grouped(_product_kind(), lambda: _app.executeTextCommand(f'Electron.runScript "{path}"'))
     finally:
         with contextlib.suppress(Exception):
             os.remove(path)
-    return {"raw": raw, "ms": round((time.perf_counter() - t0) * 1000, 1), "editor": _product_kind()}
+    return {"raw": raw, "ms": round((time.perf_counter() - t0) * 1000, 1), "editor": _product_kind(),
+            "grouped": grouped}
 
 
 def op_design_rules(args):

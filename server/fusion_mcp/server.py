@@ -2729,8 +2729,8 @@ def remove_stubs(max_rounds: int = 5, geometric: bool = True) -> dict:
                 fixed.append({"net": sb["net"], "action": "cut back to its last tap",
                               "removed_mm": round(math.dist(sb["keep_to"], (dx, dy)), 3)})
                 if _routing_state(_snap(schematic=False))["unrouted_connections"] > start_air:
-                    session.undo("board")
-                    session.undo("board")
+                    session.undo_call("board")
+                    session.undo_call("board")
                     fixed[-1]["action"] = "undone: it was carrying a connection"
                     return {"ok": False, "fixed": fixed}
                 continue
@@ -2754,7 +2754,7 @@ def remove_stubs(max_rounds: int = 5, geometric: bool = True) -> dict:
             fixed.append({"net": sb["net"], "action": "snapped to pad centre" if sb["on_pad"] else "deleted",
                           "length_mm": sb["length"]})
             if _routing_state(_snap(schematic=False))["unrouted_connections"] > start_air:
-                session.undo("board")
+                session.undo_call("board")
                 fixed[-1]["action"] = "undone: it was carrying a connection"
                 return {"ok": False, "fixed": fixed}
     _ensure_view()
@@ -3670,9 +3670,9 @@ def import_placement_from_kicad(pcb_path: str, dry_run: bool = False, skip: list
 
 @tool(CHANGE)
 def undo(editor: str = "board") -> dict:
-    """Undo the last change in the board or schematic editor."""
-    session.undo(editor)
-    return {"ok": True}
+    """Undo the last change in the board or schematic editor: the whole of the last tool call,
+    even on Fusion builds that make each command in it its own undo step."""
+    return {"ok": True, **session.undo_call(editor)}
 
 
 @tool(CHANGE)

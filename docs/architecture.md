@@ -27,7 +27,10 @@ MCP client  <-stdio->  MCP server (this package, outside Fusion)
   value is always empty, even for unknown commands, so **every write tool
   verifies by exporting again** and undoes the change if the result is wrong.
 - **One tool call = one undo step**: the add-in wraps a call in
-  `beginDesignChange` / `endDesignChange`.
+  `beginDesignChange` / `endDesignChange`. Fusion 2707.1.23 removed these;
+  there the add-in runs ungrouped and says so (`grouped: false`), each
+  command is its own undo step (GRID changes are not steps), and the server
+  undoes until the export matches the snapshot from before the call.
 - **Offline package** (`fusion_offline`, stdlib only): parsers, JLC BOM/CPL,
   SI estimates, the schematic review rules, routing geometry (pairs, stitching,
   placement scoring), gerber checks, JLC orientation. Testable without Fusion.

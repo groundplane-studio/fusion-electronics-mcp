@@ -40,12 +40,40 @@ class Snapshot:
     def schematic(self) -> D.SchematicDesign:
         return D.parse_schematic_design(D.read_xml(self.sch_xml))
 
+    def same_as(self, other: Snapshot) -> bool:
+        return self.board_xml == other.board_xml and self.sch_xml == other.sch_xml
+
+
+@dataclass
+class _Written:
+    """A write that took several undo steps (no undo grouping in this Fusion build)."""
+    editor: str
+    before: Snapshot
+    after: Snapshot
+    board: bool
+    schematic: bool
+    max_undos: int
+
+
+_NOT_UNDO_STEPS = {"GRID", "SET", "DISPLAY"}
+
+
+def undo_steps(commands: str) -> int:
+    """Upper bound on the undo steps an ungrouped write takes: one per command that edits.
+    Verified on Fusion 2707.1.23: GRID changes are not undo steps, each VIA in a call is."""
+    n = sum(1 for c in commands.split(";")
+            if c.strip() and c.split(None, 1)[0].upper() not in _NOT_UNDO_STEPS)
+    return max(1, n)
+
 
 class Session:
     def __init__(self, bridge: Bridge | None = None):
         self.bridge = bridge or Bridge()
         self._drc_cache: tuple[int, list] | None = None     # (hash of the board export, its DRC errors)
         self.last_drc: dict | None = None
+        # recent writes, newest last: None for a grouped write (one UNDO reverts it), else what
+        # undo_call needs to revert an ungrouped one as a whole
+        self._writes: list[_Written | None] = []
 
     # -- primitives ----------------------------------------------------------
     def context(self) -> dict:
@@ -145,7 +173,45 @@ class Session:
         return self.bridge.call("run_script", {"script": script, "editor": editor}, timeout=180)
 
     def undo(self, editor: str) -> None:
+        """One UNDO step. To revert a whole tool call, use undo_call."""
         self.run("UNDO;", editor)
+
+    def _rollback(self, editor: str, before: Snapshot, board: bool, schematic: bool,
+                  max_undos: int) -> tuple[Snapshot, int]:
+        """UNDO until the design matches `before`, at most max_undos times. Stops as soon as it
+        matches, so it never reverts work done before `before` was taken."""
+        restored, n = None, 0
+        while n < max(1, max_undos):
+            self.undo(editor)
+            n += 1
+            restored = self.snapshot(board, schematic)
+            if restored.same_as(before):
+                break
+        return restored, n
+
+    def undo_call(self, editor: str) -> dict:
+        """Revert the last write as a whole. Where Fusion groups a write into one undo step this
+        is one UNDO. Where it cannot (Fusion 2707.1.23 has no beginDesignChange), each command
+        was its own step: UNDO until the design is as it was before that write, provided nothing
+        else changed it since; otherwise a single UNDO, as there is no telling how many steps."""
+        rec = self._writes.pop() if self._writes else None
+        if rec is None or rec.editor != editor:
+            if rec is not None:
+                self._writes.clear()
+            self.undo(editor)
+            return {"undo_steps": 1}
+        now = self.snapshot(rec.board, rec.schematic)
+        if not now.same_as(rec.after):
+            self._writes.clear()
+            self.undo(editor)
+            return {"undo_steps": 1, "note": "the design changed after the last write, so only one "
+                                             "undo step was taken; check the result"}
+        restored, n = self._rollback(editor, rec.before, rec.board, rec.schematic, rec.max_undos)
+        self._drc_cache = None
+        out = {"undo_steps": n}
+        if not restored.same_as(rec.before):
+            out["note"] = "the design does not exactly match its state before the last write; check it"
+        return out
 
     # -- verified write ------------------------------------------------------
     def verified_write(self, editor: str, commands: str,
@@ -226,17 +292,22 @@ class Session:
                     ok, detail = False, f"{detail}; the write added {d['new_copper']} copper DRC error(s) ({DRC.line(d)})"
             except Exception as ex:
                 drc_note = f"; DRC not run after the write ({ex})"
+        # an add-in older than this flag always grouped; without grouping each command is a step
+        max_undos = 1 if res.get("grouped", True) else undo_steps(commands)
         if ok and not unexpected:
             if after_drc is not None and after.board_xml is not None:
                 self._drc_cache = (hash(after.board_xml), after_drc)
             elif after.board_xml != before.board_xml:
                 self._drc_cache = None
+            if not after.same_as(before):
+                self._writes.append(None if max_undos == 1 else
+                                    _Written(editor, before, after, board, schematic, max_undos))
+                del self._writes[:-10]
             return after, detail + drc_note + note
         changed = after.board_xml != before.board_xml or after.sch_xml != before.sch_xml
         if changed:
-            self.undo(editor)
-            restored = self.snapshot(board, schematic)
-            clean = restored.board_xml == before.board_xml and restored.sch_xml == before.sch_xml
+            restored, _ = self._rollback(editor, before, board, schematic, max_undos)
+            clean = restored.same_as(before)
             if restored.board_xml != before.board_xml:
                 self._drc_cache = None          # the board is not as it was: its DRC must run again
             how = "The change was undone" + ("" if clean else
