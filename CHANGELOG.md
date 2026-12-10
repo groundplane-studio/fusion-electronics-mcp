@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-10)
 
-Upgrading: run `fusion-electronics-mcp install-addin --force`, then stop and
-run the add-in in Fusion (add-in 0.15.0).
+Fusion 2707.1.23 fully supported: one undo step per write again, `autoroute`
+works, and `rip_up` of named nets works. Upgrading: run
+`fusion-electronics-mcp install-addin --force`, then stop and run the add-in
+in Fusion (add-in 0.15.0).
 
 ### Reliability
 - On Fusion 2707.1.23 each write is ONE undo step again: the add-in runs it
