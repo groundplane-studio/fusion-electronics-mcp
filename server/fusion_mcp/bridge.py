@@ -117,6 +117,17 @@ class Bridge:
         except FusionBusy as ex:
             raise BridgeUnavailable(str(ex)) from None
 
+    def call_in_hold(self, op: str, args: dict | None = None, timeout: float = 60.0,
+                     answers: list[tuple[str, str]] | None = None, forms: list[dict] | None = None) -> dict:
+        """call() for a worker thread whose starting thread holds the lock for the whole job
+        (autoroute runs AUTO on one thread and watches its dialog on another). The lock is
+        exclusive between threads, so call() there would wait until that job let go of it: every
+        autoroute timed out and its AUTO only ran after the job had given up. Refuses when this
+        process does not hold the lock."""
+        if getattr(self.lock, "_depth", 1) <= 0:
+            raise RuntimeError("call_in_hold needs the lock to be held by the job that started this thread")
+        return self._call(op, args, timeout, answers, forms)
+
     def _call(self, op: str, args: dict | None = None, timeout: float = 60.0,
               answers: list[tuple[str, str]] | None = None, forms: list[dict] | None = None) -> dict:
         """Run one add-in op. `answers` lists (regex, button) pairs for message

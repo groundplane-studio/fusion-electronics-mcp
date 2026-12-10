@@ -53,6 +53,9 @@ class _Written:
     board: bool
     schematic: bool
     max_undos: int
+    # state the exports do not show (autoroute's settings, whose AUTO LOAD is an undo step that
+    # changes nothing in them): undo_call stops only once the design matches AND this says so
+    settled: Callable[[], bool] | None = None
 
 
 _NOT_UNDO_STEPS = {"GRID", "SET", "DISPLAY"}
@@ -177,15 +180,15 @@ class Session:
         self.run("UNDO;", editor)
 
     def _rollback(self, editor: str, before: Snapshot, board: bool, schematic: bool,
-                  max_undos: int) -> tuple[Snapshot, int]:
-        """UNDO until the design matches `before`, at most max_undos times. Stops as soon as it
-        matches, so it never reverts work done before `before` was taken."""
+                  max_undos: int, settled: Callable[[], bool] | None = None) -> tuple[Snapshot, int]:
+        """UNDO until the design matches `before` (and settled(), when given), at most max_undos
+        times. Stops as soon as it does, so it never reverts work done before `before` was taken."""
         restored, n = None, 0
         while n < max(1, max_undos):
             self.undo(editor)
             n += 1
             restored = self.snapshot(board, schematic)
-            if restored.same_as(before):
+            if restored.same_as(before) and (settled is None or settled()):
                 break
         return restored, n
 
@@ -206,12 +209,25 @@ class Session:
             self.undo(editor)
             return {"undo_steps": 1, "note": "the design changed after the last write, so only one "
                                              "undo step was taken; check the result"}
-        restored, n = self._rollback(editor, rec.before, rec.board, rec.schematic, rec.max_undos)
+        restored, n = self._rollback(editor, rec.before, rec.board, rec.schematic, rec.max_undos, rec.settled)
         self._drc_cache = None
         out = {"undo_steps": n}
         if not restored.same_as(rec.before):
             out["note"] = "the design does not exactly match its state before the last write; check it"
         return out
+
+    def record_write(self, editor: str, before: Snapshot, after: Snapshot, max_undos: int,
+                     settled: Callable[[], bool] | None = None,
+                     board: bool = True, schematic: bool = False) -> None:
+        """Note a write made outside verified_write that may have taken up to `max_undos` undo
+        steps, some invisible in the exports; settled() tells when those are reverted too (see
+        _Written.settled). undo_call then reverts it as a whole."""
+        if max_undos <= 0:
+            return
+        self._writes.append(None if max_undos == 1 and settled is None else
+                            _Written(editor, before, after, board, schematic, max_undos, settled))
+        del self._writes[:-10]
+        self._drc_cache = None
 
     # -- verified write ------------------------------------------------------
     def verified_write(self, editor: str, commands: str,
@@ -274,6 +290,12 @@ class Session:
         messages = list(res.get("messages", []))
         after = self.snapshot(board, schematic)
         ok, detail = verify(before, after)
+        batch = res.get("batch") or {}
+        if batch and not batch.get("success", True):
+            # executeCommands stopped at a failed command: the rest of the write never ran
+            f = batch.get("failed") or {}
+            why = "; ".join(f.get("messages") or []) or "no reason given"
+            ok, detail = False, f"Fusion rejected {f.get('command', 'a command')!r} ({why}); {detail}"
         unexpected = [d for d in shown if not d.get("expected")]
         note = ("; Fusion showed " + "; ".join(describe(d) for d in shown)) if shown else ""
         if messages:

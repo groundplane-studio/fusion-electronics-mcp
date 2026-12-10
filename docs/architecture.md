@@ -26,11 +26,17 @@ MCP client  <-stdio->  MCP server (this package, outside Fusion)
   `Electron.run <commands>` and `Electron.runScript <file.scr>`. Their return
   value is always empty, even for unknown commands, so **every write tool
   verifies by exporting again** and undoes the change if the result is wrong.
-- **One tool call = one undo step**: the add-in wraps a call in
-  `beginDesignChange` / `endDesignChange`. Fusion 2707.1.23 removed these;
-  there the add-in runs ungrouped and says so (`grouped: false`), each
-  command is its own undo step (GRID changes are not steps), and the server
-  undoes until the export matches the snapshot from before the call.
+- **One tool call = one undo step**: on Fusion 2707.1.23 the add-in runs a
+  call's commands as one `EcadDrawing.executeCommands` batch (a preview API:
+  one undo step; stop on error, Fusion's own rollback off because it left
+  rolled-back net names taken). On 2705 it wraps the call in
+  `beginDesignChange` / `endDesignChange`, which 2707 removed. With neither,
+  the add-in runs ungrouped and says so (`grouped: false`), each command is
+  its own undo step (GRID changes are not steps), and the server undoes until
+  the export matches the snapshot from before the call. AUTO, SET, DRC and
+  similar commands always run as plain text commands. Each AUTO LOAD is an
+  undo step that does not show in the export, so `undo` after `autoroute`
+  also checks the autorouter settings (AUTO SAVE).
 - **Offline package** (`fusion_offline`, stdlib only): parsers, JLC BOM/CPL,
   SI estimates, the schematic review rules, routing geometry (pairs, stitching,
   placement scoring), gerber checks, JLC orientation. Testable without Fusion.

@@ -12,6 +12,14 @@ fewest vias), press End Job. On small boards Fusion may finish and close
 the job itself before that (it applied a variant: the board changed), so
 callers judge success by the board, not by whether a row was selected. Any other dialog during the job gets the safe
 answer. Existing traces are kept by the autorouter; it routes airwires.
+
+Fusion 2707.1.23: `AUTO;` returns in about a second and the Routing Variants
+Dialog opens just after it returned, then finishes (and on small boards closes
+itself, applying the route). So the job is watched until that dialog closes,
+not only while the call runs.
+Undo: the applied route is one undo step; AUTO SAVE is none; each AUTO LOAD is
+one step that changes nothing in the board export; an AUTO that routes nothing
+is none.
 """
 
 from __future__ import annotations
@@ -60,10 +68,13 @@ def best(rows: list[dict]) -> dict | None:
 
 
 def run(bridge: Bridge, commands: str = "AUTO;", timeout_s: float = 600.0, poll_s: float = 1.0,
-        answers: list[tuple[str, str]] | None = None, stall_s: float = 45.0) -> dict:
+        answers: list[tuple[str, str]] | None = None, stall_s: float = 45.0, dialog_grace_s: float = 5.0) -> dict:
     """stall_s: when at least one variant has completed at 100% and the still-running ones
     have not progressed for this long, stop waiting and apply the best completed one
-    (a TopRouter variant was seen to hang at 68% indefinitely)."""
+    (a TopRouter variant was seen to hang at 68% indefinitely).
+    dialog_grace_s: after the call returns, how long to wait for the variants dialog to open.
+    The caller may hold the Fusion lock (autoroute holds it for the whole job): the AUTO call
+    runs on a worker thread inside that hold."""
     if not dg.supported():
         raise RuntimeError("the Fusion autorouter flow needs Windows UI Automation (not available on this OS)")
     pid = int(bridge._info().get("pid") or 0)
@@ -72,7 +83,9 @@ def run(bridge: Bridge, commands: str = "AUTO;", timeout_s: float = 600.0, poll_
 
     def go():
         try:
-            result["call"] = quiet.call("run", {"commands": commands, "editor": "board"}, timeout=timeout_s)
+            held = getattr(quiet.lock, "_depth", 0) > 0
+            call = quiet.call_in_hold if held else quiet.call
+            result["call"] = call("run", {"commands": commands, "editor": "board"}, timeout=timeout_s)
         except Exception as ex:  # surfaced below
             result["error"] = ex
 
@@ -81,12 +94,20 @@ def run(bridge: Bridge, commands: str = "AUTO;", timeout_s: float = 600.0, poll_
     t0 = time.monotonic()
     chosen, rows, seen = None, [], []
     last_running, last_change = None, time.monotonic()
-    while th.is_alive() and time.monotonic() - t0 < timeout_s:
+    returned_at, dialog_seen, open_now = None, False, False
+    while time.monotonic() - t0 < timeout_s:
+        if not th.is_alive():
+            # 2707: the job runs on in its dialog after the call returned
+            returned_at = returned_at or time.monotonic()
+            if "error" in result or (not dialog_seen and time.monotonic() - returned_at > dialog_grace_s):
+                break                   # no dialog came: nothing to watch (its closing ends the loop below)
         time.sleep(poll_s)
+        open_now = False
         for w in dg.windows(pid):
             if w.is_toast:
                 continue
             if "Routing Variants" in w.title:
+                dialog_seen = open_now = True
                 info = dg.read(w)
                 rows = parse_rows(info.get("items", []))
                 running = tuple((r["index"], r["percent"]) for r in rows if r["status"] == "running")
@@ -104,8 +125,11 @@ def run(bridge: Bridge, commands: str = "AUTO;", timeout_s: float = 600.0, poll_
             else:
                 s = dg.handle(w, answers)   # expected prompts get their answer, anything else the safe one
                 seen.append(s.as_dict())
+        if dialog_seen and not open_now and not th.is_alive():
+            break                       # the job ended: Fusion applied a variant or closed it
     th.join(5)
     if "error" in result:
         raise result["error"]
     return {"variants": rows, "applied": chosen, "other_dialogs": seen, "stalled": result.get("stalled", []),
-            "seconds": round(time.monotonic() - t0, 1), "timed_out": th.is_alive()}
+            "seconds": round(time.monotonic() - t0, 1),
+            "timed_out": th.is_alive() or (dialog_seen and open_now)}

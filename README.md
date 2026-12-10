@@ -282,8 +282,8 @@ and `~/Library/Application Support/fusion-electronics-mcp` on macOS.
 - Impedance figures are closed-form estimates, typically within about 10%;
   confirm critical pairs with your fab's calculator.
 - The dialog watchdog and focus guard are Windows-only so far.
-- Built and tested against Fusion 2705.1.15; writes and undo also checked on
-  2707.1.23 (the autorouter times out there). Fusion's undocumented command
+- Built and tested against Fusion 2705.1.15; writes, undo and the autorouter
+  also checked on 2707.1.23. Fusion's undocumented command
   interface can change between releases; `docs/architecture.md` lists the
   behaviours the tools depend on.
 
