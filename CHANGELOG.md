@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-10)
 
 From the WarpKVM boards in October 2026: board checks for annular ring, pour
 clearance and solder mask, and USB-C board-to-board connectors (G-Switch
-GT-USB-7052 / GT-USB-9818A) added to a shared library.
+GT-USB-7052 / GT-USB-9818A) added to a shared library. Also: writes work
+again on Fusion 2707.1.23 (see Reliability). Upgrading from 0.3.0: run
+`fusion-electronics-mcp install-addin --force`, then stop and run the add-in
+in Fusion.
 
 ### Checks
 - `check_annular_ring`: vias and through-hole pads whose copper diameter minus
@@ -109,7 +112,8 @@ take `design=` and refuse when Fusion's active design is another one.
   the Electronics API (every write failed with "'Board' object has no
   attribute 'beginDesignChange'"). Without it each command is its own undo
   step, so a failed write and the `undo` tool now undo until the design
-  matches its state before the call, never further.
+  matches its state before the call, never further (add-in 0.14.6). The
+  autorouter still times out on 2707.
 
 ### Parts and copper
 - `insert_library_part` reuses a package the library already has when its pads are the same
