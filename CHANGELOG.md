@@ -105,6 +105,11 @@ take `design=` and refuse when Fusion's active design is another one.
 - Command numbers are exact to 0.1 um (they kept only 6 significant digits).
 - Lengths from `list_nets`, `get_net` and `check_length_match` no longer
   count air wires.
+- Writes work on Fusion 2707.1.23, which dropped `beginDesignChange` from
+  the Electronics API (every write failed with "'Board' object has no
+  attribute 'beginDesignChange'"). Without it each command is its own undo
+  step, so a failed write and the `undo` tool now undo until the design
+  matches its state before the call, never further.
 
 ### Parts and copper
 - `insert_library_part` reuses a package the library already has when its pads are the same
