@@ -19,6 +19,10 @@ run the add-in in Fusion (add-in 0.15.0).
   swap together (each AUTO LOAD is an undo step that does not show in the
   board), including after a later run that routed nothing. The swap is
   skipped when TopRouter is already off.
+- `rip_up(nets=[...])` works on Fusion 2707.1.23, which ignores
+  `RIPUP 'NET'`: it now sends `RIPUP ! ...` naming every other net that has
+  copper. The check also fails the write if any other net's traces, vias or
+  pours changed, and an unknown net name is refused before anything is sent.
 
 ## 0.4.0 (2026-12-10)
 

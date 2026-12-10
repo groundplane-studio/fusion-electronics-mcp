@@ -2435,20 +2435,50 @@ FORM_UNROUTE_DONE = {"title": r"^UNROUTE$", "requires": [], "actions": [{"do": "
                      "label": "closed the UNROUTE panel"}
 
 
+def _ripup_command(b, nets: list[str] | None) -> str:
+    """RIPUP for the given nets (all routing when none). Fusion 2707.1.23 ignores RIPUP 'NET'
+    (top or bottom layer, batch or text) but honours RIPUP ! 'NET' (everything except NET), so
+    the named nets are ripped up by excluding every other net that has copper. The exclusion
+    form is documented EAGLE syntax, so earlier builds take it too."""
+    if not nets:
+        return "RIPUP;"
+    unknown = [n for n in nets if n not in b.signals]
+    if unknown:
+        raise ValueError(f"no net {', '.join(map(repr, unknown))} on the board")
+    keep = [n for n, s in b.signals.items() if n not in nets and (s.wires or s.vias or s.polygons)]
+    if any("'" in n or ";" in n for n in keep):
+        # cannot be quoted for the exclusion list: fall back to the named form (pre-2707 builds)
+        return "RIPUP " + " ".join(C.q(n) for n in nets) + ";"
+    return "RIPUP ! " + " ".join(C.q(n) for n in keep) + ";" if keep else "RIPUP;"
+
+
 @tool(CHANGE)
 def rip_up(nets: list[str] | None = None) -> dict:
     """Remove routed traces and vias (they become unrouted connections again). Polygons/pours are
     kept, BUT a ripped-up net's pours stay unfilled afterwards (RATSNEST does not refill them on
-    2705.1.15): avoid ripping up nets that have pours, or re-add their pours after."""
-    names = " ".join(C.q(n) for n in (nets or []))
-    cmd = f"RIPUP {names};" if names else "RIPUP;"
+    2705.1.15): avoid ripping up nets that have pours, or re-add their pours after. With nets,
+    only those nets change: other nets' traces, vias and pours are left as they are."""
+    cmd = _ripup_command(_snap(schematic=False).board(), nets)
+    copper = lambda s: (sorted((round(w.x1, 4), round(w.y1, 4), round(w.x2, 4), round(w.y2, 4), w.layer)
+                               for w in s.wires if w.layer != 19),
+                        sorted((round(v.x, 4), round(v.y, 4)) for v in s.vias), s.polygons)
 
     def verify(before, after):
         b = after.board()
         left = {n: (len(s.wires), len(s.vias)) for n, s in b.signals.items()
                 if (not nets or n in nets) and (s.wires or s.vias)}
         left = {n: v for n, v in left.items() if any(w.layer != 19 for w in b.signals[n].wires) or v[1]}
-        return (not left), ("ripped up" if not left else f"still routed: {dict(list(left.items())[:6])}")
+        if left:
+            return False, f"still routed: {dict(list(left.items())[:6])}"
+        b0 = before.board()
+        gone = ([], [], 0)
+        hit = [n for n, s in b0.signals.items() if nets and n not in nets
+               and copper(s) != (copper(b.signals[n]) if n in b.signals else gone)]
+        same_parts = [(e.name, e.x, e.y) for e in before.fab().elements] == \
+                     [(e.name, e.x, e.y) for e in after.fab().elements]
+        if hit or not same_parts:
+            return False, f"also changed: {(hit[:6] or ['parts'])}"
+        return True, "ripped up"
 
     after, detail = session.verified_write("board", cmd, verify, schematic=False,
                                            answers=[(RIPUP_PROMPT, "Yes")], forms=[FORM_UNROUTE_DONE])
