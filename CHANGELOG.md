@@ -46,6 +46,14 @@ in Fusion.
   (2706.1.14: heap corruption in the 3D scene setup, from the UI too) unless
   `accept_crash_risk=true`.
 
+### Reliability
+- Writes work on Fusion 2707.1.23, which dropped `beginDesignChange` from
+  the Electronics API (every write failed with "'Board' object has no
+  attribute 'beginDesignChange'"). Without it each command is its own undo
+  step, so a failed write and the `undo` tool now undo until the design
+  matches its state before the call, never further (add-in 0.14.6). The
+  autorouter still times out on 2707.
+
 ## 0.3.0 (2026-10-09)
 
 From laying out the PoE Magnetics Test Board (RJ45, magnetics, CM4) in
@@ -108,12 +116,6 @@ take `design=` and refuse when Fusion's active design is another one.
 - Command numbers are exact to 0.1 um (they kept only 6 significant digits).
 - Lengths from `list_nets`, `get_net` and `check_length_match` no longer
   count air wires.
-- Writes work on Fusion 2707.1.23, which dropped `beginDesignChange` from
-  the Electronics API (every write failed with "'Board' object has no
-  attribute 'beginDesignChange'"). Without it each command is its own undo
-  step, so a failed write and the `undo` tool now undo until the design
-  matches its state before the call, never further (add-in 0.14.6). The
-  autorouter still times out on 2707.
 
 ### Parts and copper
 - `insert_library_part` reuses a package the library already has when its pads are the same
