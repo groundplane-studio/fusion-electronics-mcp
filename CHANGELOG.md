@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Upgrading: run `fusion-electronics-mcp install-addin --force`, then stop and
+run the add-in in Fusion (add-in 0.15.0).
+
+### Reliability
+- On Fusion 2707.1.23 each write is ONE undo step again: the add-in runs it
+  through Fusion's new `EcadDrawing.executeCommands` batch API (a preview
+  API). A command Fusion rejects fails the write with Fusion's own message,
+  and the partial change is undone. Builds without that API fall back to
+  `beginDesignChange`, then to undoing until the design matches.
+- `autoroute` no longer times out. It held the Fusion lock and ran AUTO from
+  a second thread that waited for that lock, so every run gave up first and
+  AUTO only ran afterwards. On 2707 the job also finishes in its dialog after
+  the AUTO call returns, and that dialog is now watched until it closes.
+- `undo` after `autoroute` reverts the route and the autorouter settings
+  swap together (each AUTO LOAD is an undo step that does not show in the
+  board), including after a later run that routed nothing. The swap is
+  skipped when TopRouter is already off.
+
 ## 0.4.0 (2026-12-10)
 
 From the WarpKVM boards in October 2026: board checks for annular ring, pour

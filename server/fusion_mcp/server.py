@@ -3226,6 +3226,56 @@ def _routing_state(sn) -> dict:
             "routed_length_mm": round(sum(sum(w.length for w in copper(s)) for s in b.signals.values()), 1)}
 
 
+def _settings_are(want: str):
+    """A check that the design's autorouter settings (AUTO SAVE) equal `want`."""
+    def check() -> bool:
+        import tempfile
+        d = tempfile.mkdtemp(prefix="fusion-mcp-auto-")
+        p = os.path.join(d, "check.ctl").replace("\\", "/")
+        try:
+            session.bridge.call("run", {"commands": f"AUTO SAVE {C.q(p)};", "editor": "board"}, timeout=60)
+            with open(p, encoding="utf-8", errors="replace") as f:
+                return f.read() == want
+        except (BridgeOpError, OSError):
+            return False
+        finally:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+    return check
+
+
+def _restore_autorouter_settings(saved: str, tmp: str, routed: bool, board) -> None:
+    """Put the design's autorouter settings back after a job that loaded its own (AUTO LOAD is an
+    undo step that changes nothing in the board export). After a route the job is then three
+    undo steps (LOAD, the route, LOAD), recorded for the undo tool.
+    When nothing was routed, UNDO the job's own steps instead of loading again, so a failed run
+    leaves no invisible step for the next undo to spend: the AUTO LOAD, and on 2707.1.23 an AUTO
+    that routed nothing was seen to leave a step of its own too (not always). UNDO at most twice,
+    until AUTO SAVE shows the saved settings, checking the board export stays unchanged; AUTO
+    LOAD is the fallback."""
+    load = {"commands": f"AUTO LOAD {C.q(saved)};", "editor": "board"}
+    if routed:
+        session.bridge.call("run", load, timeout=60)
+        return
+    with open(saved, encoding="utf-8", errors="replace") as f:
+        want = f.read()
+    check = os.path.join(tmp, "check.ctl").replace("\\", "/")
+    try:
+        for _ in range(2):
+            session.undo("board")
+            if not session.snapshot(schematic=False).same_as(board):
+                session.bridge.call("run", {"commands": "REDO;", "editor": "board"})   # it reverted something else
+                break
+            session.bridge.call("run", {"commands": f"AUTO SAVE {C.q(check)};", "editor": "board"}, timeout=60)
+            with open(check, encoding="utf-8", errors="replace") as g:
+                if g.read() == want:
+                    return          # the job's steps are gone from the undo history
+    except (BridgeOpError, OSError):
+        pass
+    with contextlib.suppress(BridgeOpError, BridgeUnavailable):
+        session.bridge.call("run", load, timeout=60)
+
+
 @tool(ADDITIVE)
 def autoroute(nets: list[str] | None = None, engine: str = "fusion", timeout_s: float = 600.0,
               route_past_planes: bool = True, top_router: bool = False) -> dict:
@@ -3257,33 +3307,45 @@ def autoroute(nets: list[str] | None = None, engine: str = "fusion", timeout_s: 
             if os.path.exists(saved):
                 with open(saved, encoding="utf-8", errors="replace") as f:
                     text = f.read()
-                job = os.path.join(tmp, "job.ctl").replace("\\", "/")
-                with open(job, "w", encoding="utf-8") as f:
-                    f.write(AR.ctl_without_top_router(text))
-                session.bridge.call("run", {"commands": f"AUTO LOAD {C.q(job)};", "editor": "board"}, timeout=60)
-                restore = True
+                if AR.ctl_without_top_router(text) != text:    # TopRouter already off: no swap
+                    job = os.path.join(tmp, "job.ctl").replace("\\", "/")
+                    with open(job, "w", encoding="utf-8") as f:
+                        f.write(AR.ctl_without_top_router(text))
+                    session.bridge.call("run", {"commands": f"AUTO LOAD {C.q(job)};", "editor": "board"}, timeout=60)
+                    restore = True
+        import shutil
         try:
             run = AR.run(session.bridge, cmd, timeout_s,
                          answers=[(AR.PLANE_LAYERS_PROMPT, "Yes")] if route_past_planes else None)
-        finally:
+        except BaseException:
             if restore:
                 with contextlib.suppress(BridgeOpError, BridgeUnavailable):
                     session.bridge.call("run", {"commands": f"AUTO LOAD {C.q(saved)};", "editor": "board"}, timeout=60)
-            import shutil
             shutil.rmtree(tmp, ignore_errors=True)
+            raise
         m0 = _routing_state(before)
         after = session.snapshot(schematic=False)
         m1 = _routing_state(after)
-        for _ in range(10):                     # Fusion may still be applying the chosen variant
-            if m1 != m0 or run["applied"] is None:
+        for _ in range(10 if run["applied"] is not None else 3):   # Fusion may still be applying it
+            if m1 != m0:
                 break
-            time.sleep(3)
+            time.sleep(3 if run["applied"] is not None else 2)
             after = session.snapshot(schematic=False)
             m1 = _routing_state(after)
+        try:
+            if restore:
+                _restore_autorouter_settings(saved, tmp, routed=m1 != m0, board=after)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         if m1 == m0:
             raise WriteFailed("the autorouter ran but the board did not change"
                               + (" (timed out)" if run["timed_out"] else "")
                               + (f"; variants seen: {[r['label'] for r in run['variants']]}" if run["variants"] else ""))
+        # undo tool: the route is one undo step and each AUTO LOAD one more that the export does
+        # not show, so revert until the board is as before AND the settings are the saved ones
+        # (bounded: a later run that routed nothing may leave a step or two of its own)
+        session.record_write("board", before, session.snapshot(schematic=False), 6 if restore else 1,
+                             settled=_settings_are(text) if restore else None)
         if run["applied"] is None:
             run["applied"] = {"note": "Fusion finished and applied the job itself",
                               "best_seen": AR.best(run["variants"]) if run["variants"] else None}
