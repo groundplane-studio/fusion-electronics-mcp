@@ -1607,8 +1607,9 @@ def add_via(net: str, x_mm: float, y_mm: float, drill_mm: float = 0.3) -> dict:
 @tool(ADDITIVE)
 def add_trace(net: str, layer: str | int, width_mm: float, points_mm: list[list[float]]) -> dict:
     """Route a trace through the given points [[x, y], ...] (mm). layer: 'top', 'bottom', 'inner1'..
-    or a layer number."""
-    pts = [(float(p[0]), float(p[1])) for p in points_mm]
+    or a layer number. A point [x, y, curve] ends an arc of `curve` degrees (+ = counter-clockwise)
+    from the previous point, e.g. a rounded 45- or 90-degree corner."""
+    pts = [(float(p[0]), float(p[1])) + ((float(p[2]),) if len(p) > 2 and p[2] else ()) for p in points_mm]
     wl = _write_layer(layer)
 
     def verify(before, after):
